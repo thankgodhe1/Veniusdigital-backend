@@ -657,21 +657,31 @@ router.post('/dashboard/topup', async (req, res) => {
     const fieldMap = { Bonus: 'bonus', Profit: 'profit', Ref_Bonus: 'ref_bonus', ROI: 'roi', balance: 'balance', Deposit: 'balance' };
     const target = fieldMap[field];
     if (!target) return res.status(422).json({ success: false, message: 'Select a valid account field' });
-    if (operation === 'debit' && (field === 'balance' || field === 'Deposit')) {
-      return res.status(422).json({ success: false, message: 'Deposit field cannot be debited' });
+    // Only the "Deposit" column is credit-only. Account Balance may be debited.
+    if (operation === 'debit' && field === 'Deposit') {
+      return res.status(422).json({ success: false, message: 'Deposit field cannot be debited. Use Account Balance to debit funds.' });
     }
     if (!['credit', 'debit'].includes(operation)) return res.status(422).json({ success: false, message: 'Select Credit or Debit' });
 
-    const current = Number(user[target] || 0);
-    if (operation === 'debit' && current < amount) return res.status(422).json({ success: false, message: `Insufficient ${field} balance` });
+    const current = Number(user[target] || (target === 'balance' ? userAmount(user) : 0));
+    if (operation === 'debit' && current < amount) {
+      return res.status(422).json({ success: false, message: `Insufficient ${field === 'balance' ? 'account' : field} balance` });
+    }
 
     if (operation === 'credit') {
-      user[target] = current + amount;
-      if (target !== 'balance') setBalances(user, userAmount(user) + amount);
-      else setBalances(user, current + amount);
+      if (target === 'balance') {
+        setBalances(user, current + amount);
+      } else {
+        user[target] = current + amount;
+        setBalances(user, userAmount(user) + amount);
+      }
     } else {
-      user[target] = current - amount;
-      setBalances(user, userAmount(user) - amount);
+      if (target === 'balance') {
+        setBalances(user, current - amount);
+      } else {
+        user[target] = Math.max(0, current - amount);
+        setBalances(user, Math.max(0, userAmount(user) - amount));
+      }
     }
     await user.save({ validateBeforeSave: false });
 
@@ -840,17 +850,48 @@ router.get('/dashboard/delsystemuser/:id', async (req, res) => {
     const id = req.params.id;
     const user = await User.findById(id);
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
-    const models = [Deposit, Widthdraw, Trade, Verify, CopyTrade, Affliate, Wallet, Notification, AccountHistory];
+    const models = [Deposit, Widthdraw, Trade, Verify, Notification, AccountHistory, SupportTicket].filter(Boolean);
     for (const Model of models) {
       for (const field of ['user', 'user_id', 'userId']) {
         try { await Model.deleteMany({ [field]: user._id }); } catch (_) {}
       }
     }
+    try { await FeatureWalletConnection.deleteMany({ user_id: user._id }); } catch (_) {}
+    try { await FeatureUserPlans.deleteMany({ user_id: user._id }); } catch (_) {}
+    try { await FeatureCard.deleteMany({ user_id: user._id }); } catch (_) {}
     await User.findByIdAndDelete(id);
     if (wantsJson(req)) return res.json({ success: true, message: 'User Account and all associated records deleted successfully!', redirect: frontendAdmin(req, '/manageusers.html') });
     return res.redirect(frontendAdmin(req, '/manageusers.html'));
   } catch (error) { console.error(error); return res.status(500).json({ success: false, message: 'Could not delete user' }); }
 });
+
+async function clearUserSessionsHandler(req, res) {
+  try {
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    user.tokensInvalidBefore = new Date();
+    await user.save({ validateBeforeSave: false });
+    try {
+      const coll = mongoose.connection.collection('sessions');
+      if (coll) {
+        const uid = String(user._id);
+        await coll.deleteMany({
+          $or: [
+            { 'session.userId': uid },
+            { 'session.user_id': uid },
+            { 'session.passport.user': uid }
+          ]
+        }).catch(() => {});
+      }
+    } catch (_) {}
+    return adminResult(req, res, 'User sessions cleared. They must log in again.');
+  } catch (error) {
+    console.error('clear-user-sessions error:', error);
+    return res.status(500).json({ success: false, message: 'Could not clear user sessions' });
+  }
+}
+router.post('/dashboard/clear-user-sessions/:id', clearUserSessionsHandler);
+router.get('/dashboard/clear-user-sessions/:id', clearUserSessionsHandler);
 
 // ===================== KYC =====================
 
