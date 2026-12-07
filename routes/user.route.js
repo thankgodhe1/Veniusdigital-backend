@@ -1,6 +1,5 @@
 const express = require('express');
 const router = require('express').Router();
-const mongoose = require('mongoose');
 
 const User = require('../models/user.model');
 const SupportTicket = require('../models/SupportTicket');
@@ -1150,91 +1149,13 @@ router.get('/dashboard/get-method/:id', (req, res) => {
   });
 });
 
-async function resolveActivePaymentMethod({ methodId, methodName } = {}) {
-  let methodDoc = null;
-  const id = methodId != null ? String(methodId).trim() : '';
-  if (id && mongoose.Types.ObjectId.isValid(id)) {
-    try {
-      methodDoc = await PaymentMethod.findById(id).lean();
-      if (methodDoc && methodDoc.status && methodDoc.status !== 'active') methodDoc = null;
-    } catch (_) { methodDoc = null; }
-  }
-  const name = String(methodName || '').trim();
-  if (!methodDoc && name) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    methodDoc = await PaymentMethod.findOne({
-      status: 'active',
-      $or: [
-        { name: new RegExp('^' + escaped + '$', 'i') },
-        { symbol: new RegExp('^' + escaped + '$', 'i') }
-      ]
-    }).lean();
-  }
-  return methodDoc;
-}
-
-function paymentMethodPayload(methodDoc, fallbackName = '') {
-  if (!methodDoc) {
-    return {
-      method: fallbackName || 'Payment',
-      methodId: null,
-      address: '',
-      qr_image_url: '',
-      logo_url: '',
-      network: '',
-      networks: [],
-      symbol: '',
-      min_amount: 10
-    };
-  }
-  const networks = Array.isArray(methodDoc.networks) ? methodDoc.networks.filter(Boolean) : [];
-  const network = methodDoc.network || networks[0] || '';
-  return {
-    method: methodDoc.name || fallbackName || 'Payment',
-    methodId: String(methodDoc._id),
-    address: String(methodDoc.address || '').trim(),
-    qr_image_url: String(methodDoc.qr_image_url || '').trim(),
-    logo_url: String(methodDoc.logo_url || '').trim(),
-    network,
-    networks: networks.length ? networks : (network ? [network] : []),
-    symbol: String(methodDoc.symbol || '').trim(),
-    min_amount: Number(methodDoc.min_amount) || 10
-  };
-}
-
 router.post('/dashboard/newdeposit', async (req, res) => {
   try {
     const amount = Number(req.body.amount);
-    const methodName = String(req.body.payment_method || req.body.paymethd_method || req.body.method || '').trim();
-    const methodId = String(req.body.methodId || req.body.method_id || req.body.payment_method_id || '').trim();
-    if (!Number.isFinite(amount) || amount < 10) {
-      return res.status(422).json({ success: false, message: 'Enter a valid deposit amount of at least 10.' });
-    }
-    if (!methodName && !methodId) {
-      return res.status(422).json({ success: false, message: 'Select a payment method and enter a valid deposit amount of at least 10.' });
-    }
-    const methodDoc = await resolveActivePaymentMethod({ methodId, methodName });
-    if (!methodDoc) {
-      return res.status(404).json({ success: false, message: 'Selected payment method is not available. Please choose another method.' });
-    }
-    const payload = paymentMethodPayload(methodDoc, methodName);
-    req.session.depositDraft = {
-      amount,
-      method: payload.method,
-      methodId: payload.methodId,
-      createdAt: Date.now()
-    };
-    const qs = new URLSearchParams({
-      methodId: payload.methodId,
-      amount: String(amount)
-    }).toString();
-    return res.json({
-      success: true,
-      amount,
-      method: payload.method,
-      methodId: payload.methodId,
-      redirect: `${frontendUrl()}/user/payment.html?${qs}`
-    });
+    const method = String(req.body.payment_method || req.body.paymethd_method || req.body.method || '').trim();
+    if (!Number.isFinite(amount) || amount < 10 || !method) return res.status(422).json({ success: false, message: 'Select a payment method and enter a valid deposit amount of at least 10.' });
+    req.session.depositDraft = { amount, method, createdAt: Date.now() };
+    return res.json({ success: true, amount, method, redirect: `${frontendUrl()}/user/payment.html` });
   } catch (error) {
     console.error('newdeposit error:', error);
     return res.status(500).json({ success: false, message: error.message || 'Could not start deposit' });
@@ -1270,55 +1191,18 @@ router.get('/dashboard/deposit-data', async (req, res) => {
 router.get('/dashboard/payment-data', async (req, res) => {
   try {
     const draft = req.session.depositDraft || null;
-    const qMethodId = String(req.query.methodId || req.query.method_id || '').trim();
-    const qAmount = Number(req.query.amount);
-    const qMethodName = String(req.query.method || req.query.payment_method || '').trim();
-
-    // Prefer explicit query params so payment works even if session cookie is missing
-    const methodId = qMethodId || (draft && draft.methodId) || '';
-    const methodName = qMethodName || (draft && draft.method) || '';
-    const amount = (Number.isFinite(qAmount) && qAmount > 0)
-      ? qAmount
-      : (draft && Number(draft.amount)) || 0;
-
-    if (!methodId && !methodName && !draft) {
-      return res.status(404).json({ success: false, message: 'No deposit payment session was found. Please start again from the deposit page.' });
-    }
-
-    const methodDoc = await resolveActivePaymentMethod({ methodId, methodName });
-    const payload = paymentMethodPayload(methodDoc, methodName || (draft && draft.method) || '');
-
-    // Refresh session draft when we could resolve a method (best-effort; not required)
-    if (methodDoc && amount > 0) {
-      try {
-        req.session.depositDraft = {
-          ...(draft || {}),
-          amount,
-          method: payload.method,
-          methodId: payload.methodId,
-          createdAt: (draft && draft.createdAt) || Date.now()
-        };
-      } catch (_) {}
-    }
-
+    if (!draft) return res.status(404).json({ success: false, message: 'No deposit payment session was found.' });
+    const addresses = { Bitcoin: '1FsdggFaSzkDFkCZFtGWUFpL9EYHt9pg1T', Ethereum: '0xfa20E292a608e1828939BdFee258976c270e5c73', Litecoin: 'LMx8zXebD3khyFHKkmt9NhaJ1e7HA5B22Z', USDT: '0xfa20E292a608e1828939BdFee258976c270e5c73', Solana: '6nEHk142s3gXf1sYK3auzFKwKWbD24548D541qXfk2dq', XRP: 'rsNAwgyFkDrMWW21DpinDAHhVhSdj16Ynp', Hype: '', 'Bitcoin Cash': '', Chainlink: '', XLM: '', Avalanche: '', ADA: '', Atom: '' };
     return res.json({
       success: true,
-      amount: amount || (draft && draft.amount) || 0,
-      method: payload.method,
-      methodId: payload.methodId,
-      address: payload.address,
-      qr_image_url: payload.qr_image_url,
-      logo_url: payload.logo_url,
-      network: payload.network,
-      networks: payload.networks,
-      symbol: payload.symbol,
-      min_amount: payload.min_amount,
+      ...draft,
+      address: addresses[draft.method] || addresses[String(draft.method||'').trim()] || '',
       currency_code: (req.user && req.user.currency_code) || 'USD',
-      is_loan_repayment: !!(draft && draft.loan_id),
-      loan_id: (draft && draft.loan_id) || null,
-      installment: (draft && draft.installment) || null,
-      narration: (draft && draft.narration) || 'Deposit',
-      return_url: (draft && draft.return_url) || '/user/deposits.html'
+      is_loan_repayment: !!(draft.loan_id),
+      loan_id: draft.loan_id || null,
+      installment: draft.installment || null,
+      narration: draft.narration || 'Deposit',
+      return_url: draft.return_url || '/user/deposits.html'
     });
   } catch (error) {
     console.error('payment-data error:', error);
@@ -2711,40 +2595,19 @@ router.get('/dashboard/feature/payment-methods', async (req, res) => {
 router.get('/dashboard/deposit-draft', async (req, res) => {
   try {
     const draft = req.session.depositDraft || null;
-    const qMethodId = String(req.query.methodId || req.query.method_id || '').trim();
-    const qMethodName = String(req.query.method || req.query.payment_method || '').trim();
-    const qAmount = Number(req.query.amount);
-
-    const methodId = qMethodId || (draft && draft.methodId) || '';
-    const methodName = qMethodName || (draft && draft.method) || '';
-
-    const method = await resolveActivePaymentMethod({ methodId, methodName });
-    const amount = (Number.isFinite(qAmount) && qAmount > 0)
-      ? qAmount
-      : (draft && Number(draft.amount)) || null;
-
-    const effectiveDraft = draft || (method || amount
-      ? {
-          amount: amount || 0,
-          method: (method && method.name) || methodName || '',
-          methodId: method ? String(method._id) : (methodId || null),
-          createdAt: Date.now()
-        }
-      : null);
-
-    return res.json({ success: true, draft: effectiveDraft, method });
+    let method = null;
+    if (draft && draft.method) {
+      method = await PaymentMethod.findOne({
+        status: 'active',
+        $or: [
+          { name: new RegExp('^' + String(draft.method).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') },
+          { symbol: new RegExp('^' + String(draft.method).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') }
+        ]
+      }).lean();
+    }
+    return res.json({ success: true, draft, method });
   } catch (e) {
     return res.status(500).json({ success: false, message: e.message || 'Failed to load deposit draft' });
-  }
-});
-
-router.get('/dashboard/feature/payment-methods/:id', async (req, res) => {
-  try {
-    const method = await resolveActivePaymentMethod({ methodId: req.params.id });
-    if (!method) return res.status(404).json({ success: false, message: 'Payment method not found' });
-    return res.json({ success: true, method });
-  } catch (e) {
-    return res.status(500).json({ success: false, message: e.message || 'Failed to load payment method' });
   }
 });
 
@@ -3524,15 +3387,9 @@ router.post('/dashboard/feature/loans/:id/repay-deposit', async(req,res)=>{
     if(amount <= 0) return res.status(422).json({success:false,message:'Invalid amount.'});
     if(!method) return res.status(422).json({success:false,message:'Select a payment method.'});
     // Same flow as normal deposit: store draft in session → user completes payment on payment.html
-    const methodDoc = await resolveActivePaymentMethod({
-      methodId: String(req.body.methodId || req.body.method_id || '').trim(),
-      methodName: method
-    });
-    const resolved = paymentMethodPayload(methodDoc, method);
     req.session.depositDraft = {
       amount,
-      method: resolved.method || method,
-      methodId: resolved.methodId,
+      method,
       createdAt: Date.now(),
       loan_id: String(loan._id),
       schedule_id,
@@ -3542,17 +3399,11 @@ router.post('/dashboard/feature/loans/:id/repay-deposit', async(req,res)=>{
         : `Loan repayment — Loan #${String(loan._id).slice(-4)}`,
       return_url: `/user/loans-details.html?id=${loan._id}`
     };
-    const qs = new URLSearchParams({
-      amount: String(amount),
-      ...(resolved.methodId ? { methodId: resolved.methodId } : {}),
-      ...(!resolved.methodId && method ? { method } : {})
-    }).toString();
     return res.json({
       success: true,
       amount,
-      method: resolved.method || method,
-      methodId: resolved.methodId,
-      redirect: `/user/payment.html?${qs}`,
+      method,
+      redirect: '/user/payment.html',
       message: 'Continue to payment page'
     });
   }catch(e){ console.error(e); return res.status(500).json({success:false,message:e.message}); }
