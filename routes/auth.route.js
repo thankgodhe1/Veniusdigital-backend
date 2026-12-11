@@ -423,7 +423,7 @@ router.post('/forgot-password', async (req, res, next) => {
     user.resetPasswordToken = crypto.createHash('sha256').update(raw).digest('hex');
     user.resetPasswordExpires = new Date(Date.now() + 60 * 60 * 1000);
     await user.save({ validateBeforeSave: false });
-    const resetUrl = `${frontendUrl()}/reset.html?token=${encodeURIComponent(raw)}&email=${encodeURIComponent(user.email)}`;
+    const resetUrl = `${frontendUrl()}/reset-password.html?token=${encodeURIComponent(raw)}&email=${encodeURIComponent(user.email)}`;
     try {
       if (!isEmailConfigured()) {
         return res.status(503).json({ success: false, message: 'Email delivery is not configured. Set BIRD_API_KEY and FROM_EMAIL.' });
