@@ -5,7 +5,7 @@ const { sendMail, isEmailConfigured, FROM_EMAIL: EMAIL_FROM } = require('../util
 const { validationResult } = require('express-validator');
 const User = require('../models/user.model');
 const { registerValidator } = require('../utils/validators');
-const { createToken, maxAge, maxAgeRemember, JWT_SECRET, requireAuth } = require('../utils/authMiddleware');
+const { createToken, maxAge, JWT_SECRET, requireAuth } = require('../utils/authMiddleware');
 const { getPushConfig, sendPushToUser } = require('../utils/pushNotifications');
 
 const FROM_EMAIL = process.env.FROM_EMAIL || process.env.BIRD_FROM_EMAIL || 'support@digital-grownt.com';
@@ -21,26 +21,26 @@ function frontendUrl() {
 }
 
 function cookieOptions(remember) {
-  // JWT cookie only — express-session is not used for login/register.
-  const sameSite = process.env.COOKIE_SAMESITE || (process.env.NODE_ENV === 'production' ? 'none' : 'lax');
-  const secureEnv = process.env.COOKIE_SECURE;
-  const secure = secureEnv != null
-    ? String(secureEnv).toLowerCase() === 'true'
-    : (sameSite === 'none' || process.env.NODE_ENV === 'production');
-  const lifetimeSec = remember ? maxAgeRemember : maxAge;
+  // Project-1 style JWT cookie for cross-origin (frontend domain → backend domain)
+  // sameSite:none + secure:true required for cross-site cookies on HTTPS
+  const lifetimeSec = remember ? (typeof maxAgeRemember !== 'undefined' ? maxAgeRemember : maxAge * 10) : maxAge;
   return {
     httpOnly: true,
     maxAge: lifetimeSec * 1000,
-    sameSite,
-    secure,
+    sameSite: 'none',
+    secure: true,
     path: '/',
   };
 }
 
 function clearCookieOptions() {
-  const options = cookieOptions(false);
-  delete options.maxAge;
-  return options;
+  // Must match how the jwt cookie was set (Project-1 cross-origin style)
+  return {
+    httpOnly: true,
+    sameSite: 'none',
+    secure: true,
+    path: '/',
+  };
 }
 
 function escapeHtml(value) {
@@ -270,7 +270,7 @@ router.post('/login', async (req, res, next) => {
     if (!isMatch) return res.status(401).json({ success: false, message: 'Incorrect password', error: 'Incorrect password' });
 
     const remember = req.body.remember === true || req.body.remember === 'true' || req.body.remember === 'on';
-    const token = createToken(user._id, { remember });
+    const token = createToken(user._id);
     res.cookie('jwt', token, cookieOptions(remember));
     // Also return token so the frontend can send Authorization: Bearer when the cookie
     // is not attached (cross-origin, SameSite, localhost vs 127.0.0.1, etc.)
@@ -324,7 +324,7 @@ router.post('/admin-login', async (req, res, next) => {
     }
 
     const remember = req.body.remember === true || req.body.remember === 'true' || req.body.remember === 'on';
-    const token = createToken(user._id, { remember });
+    const token = createToken(user._id);
     res.cookie('jwt', token, cookieOptions(remember));
     return res.json({
       success: true,
@@ -394,15 +394,12 @@ router.post('/register', registerValidator, async (req, res, next) => {
 });
 
 function performLogout(req, res) {
-  // Auth is JWT-only: clear jwt cookie. Does not depend on express-session for login.
+  // Auth is JWT-only: clear jwt cookie with the same attributes used when setting it
   try { res.clearCookie('jwt', clearCookieOptions()); } catch (_) {}
   try {
-    const sameSite = process.env.COOKIE_SAMESITE || (process.env.NODE_ENV === 'production' ? 'none' : 'lax');
-    const secureEnv = process.env.COOKIE_SECURE;
-    const secure = secureEnv != null
-      ? String(secureEnv).toLowerCase() === 'true'
-      : (sameSite === 'none' || process.env.NODE_ENV === 'production');
-    res.clearCookie('jwt', { httpOnly: true, path: '/', sameSite, secure });
+    // Extra clears for any older cookie variants
+    res.clearCookie('jwt', { httpOnly: true, path: '/', sameSite: 'none', secure: true });
+    res.clearCookie('jwt', { httpOnly: true, path: '/', sameSite: 'lax', secure: true });
     res.clearCookie('jwt', { path: '/' });
   } catch (_) {}
   return res.json({ success: true, message: 'Logged out' });
