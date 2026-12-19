@@ -1192,11 +1192,40 @@ router.get('/dashboard/payment-data', async (req, res) => {
   try {
     const draft = req.session.depositDraft || null;
     if (!draft) return res.status(404).json({ success: false, message: 'No deposit payment session was found.' });
-    const addresses = { Bitcoin: '1FsdggFaSzkDFkCZFtGWUFpL9EYHt9pg1T', Ethereum: '0xfa20E292a608e1828939BdFee258976c270e5c73', Litecoin: 'LMx8zXebD3khyFHKkmt9NhaJ1e7HA5B22Z', USDT: '0xfa20E292a608e1828939BdFee258976c270e5c73', Solana: '6nEHk142s3gXf1sYK3auzFKwKWbD24548D541qXfk2dq', XRP: 'rsNAwgyFkDrMWW21DpinDAHhVhSdj16Ynp', Hype: '', 'Bitcoin Cash': '', Chainlink: '', XLM: '', Avalanche: '', ADA: '', Atom: '' };
+
+    // Resolve payment method from admin-configured PaymentMethod collection
+    let methodDoc = null;
+    const methodKey = String(draft.method || '').trim();
+    if (methodKey) {
+      const escaped = methodKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      methodDoc = await PaymentMethod.findOne({
+        status: 'active',
+        $or: [
+          { name: new RegExp('^' + escaped + '$', 'i') },
+          { symbol: new RegExp('^' + escaped + '$', 'i') },
+          { name: new RegExp(escaped, 'i') },
+          { symbol: new RegExp(escaped, 'i') }
+        ]
+      }).lean();
+    }
+
+    const address = (methodDoc && methodDoc.address) ? String(methodDoc.address).trim() : '';
+    const qr_image_url = (methodDoc && methodDoc.qr_image_url) ? String(methodDoc.qr_image_url).trim() : '';
+    const logo_url = (methodDoc && methodDoc.logo_url) ? String(methodDoc.logo_url).trim() : '';
+    const network = (methodDoc && (methodDoc.network || (Array.isArray(methodDoc.networks) && methodDoc.networks[0]))) || '';
+    const methodName = (methodDoc && methodDoc.name) || methodKey || 'Payment';
+    const symbol = (methodDoc && methodDoc.symbol) || '';
+
     return res.json({
       success: true,
       ...draft,
-      address: addresses[draft.method] || addresses[String(draft.method||'').trim()] || '',
+      method: methodName,
+      address,
+      qr_image_url,
+      logo_url,
+      network,
+      symbol,
+      methodDoc: methodDoc || null,
       currency_code: (req.user && req.user.currency_code) || 'USD',
       is_loan_repayment: !!(draft.loan_id),
       loan_id: draft.loan_id || null,
@@ -2597,11 +2626,15 @@ router.get('/dashboard/deposit-draft', async (req, res) => {
     const draft = req.session.depositDraft || null;
     let method = null;
     if (draft && draft.method) {
+      const methodKey = String(draft.method).trim();
+      const escaped = methodKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       method = await PaymentMethod.findOne({
         status: 'active',
         $or: [
-          { name: new RegExp('^' + String(draft.method).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') },
-          { symbol: new RegExp('^' + String(draft.method).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i') }
+          { name: new RegExp('^' + escaped + '$', 'i') },
+          { symbol: new RegExp('^' + escaped + '$', 'i') },
+          { name: new RegExp(escaped, 'i') },
+          { symbol: new RegExp(escaped, 'i') }
         ]
       }).lean();
     }
